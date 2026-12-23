@@ -1,5 +1,6 @@
 import { useMemo, useRef } from 'react';
 import { buildPivotDisplayData, countDisplayColumns, type PivotDisplayData } from '../../domain/pivot';
+import { applyShowValuesAs } from '../../domain/pivot/showValuesAs';
 import { columnGroups } from '../../domain/pivot/columnBuilder';
 import { fitColumns, expandGroup, type ColumnFolds } from '../../domain/pivot/columnFit';
 import { SIGMA_VALUES_ID } from '../../domain/models/types';
@@ -91,16 +92,18 @@ export function usePivotDisplay(
       };
     }
 
+    const built = buildPivotDisplayData(
+      cubeResults,
+      rowFieldNames,
+      colFieldNames,
+      enrichedValues,
+      sortConfig,
+      dtypes,
+      collapsed
+    );
+    const transformed = applyShowValuesAs(built, enrichedValues, rowFieldNames);
     const newDisplay = {
-      ...buildPivotDisplayData(
-        cubeResults,
-        rowFieldNames,
-        colFieldNames,
-        enrichedValues,
-        sortConfig,
-        dtypes,
-        collapsed
-      ),
+      ...transformed,
       columnFit
     };
 

@@ -1,7 +1,7 @@
 import { createContext, useContext } from 'react';
 import { create } from 'zustand';
 import { devtools, persist, createJSONStorage } from 'zustand/middleware';
-import type { PivotTableConfig, SortConfig, Filter, CustomMetric, CustomFilter, CustomGrouping, PrimitiveValue, SavedViewStates } from '../../domain/models/types';
+import type { PivotTableConfig, SortConfig, FieldSort, ValueConfig, Filter, CustomMetric, CustomFilter, CustomGrouping, PrimitiveValue, SavedViewStates } from '../../domain/models/types';
 import { FieldKind } from '../../domain/models/types';
 import type { FieldItem } from '../../domain/field/FieldItem';
 import type { ColumnFolds } from '../../domain/pivot/columnFit';
@@ -72,8 +72,12 @@ interface PivotStore {
   mainView: 'table' | 'sheet';
   /** The user's sheet-mode cells by A1 address, as typed. */
   sheetCells: SheetCells;
-  /** The sheet's report layout of the row labels (Compact, Outline, Tabular), also the "Visual Layout" CSV's. */
+  /** The sheet's report layout of the row labels (Compact, Outline, Tabular), also used by the table and CSV/XLSX export. */
   sheetLayout: RowLayout;
+  /** Where row subtotals sit in Compact and Outline layouts (Tabular always places "<label> Total" below). */
+  subtotalsPosition: 'top' | 'bottom';
+  /** Keep the Grand Total row pinned at the bottom of the scroll viewport. */
+  pinGrandTotal: boolean;
   /** The pivot rows shown open, by their expansion key (see rowKey); shared by the table and the sheet. */
   expanded: Record<string, boolean>;
   showChartDialog: boolean;
@@ -165,8 +169,13 @@ interface PivotStore {
 
   // ==================== Display Actions ====================
   setSort: (sort: SortConfig) => void;
+  setRowFieldSort: (fieldId: string, sort: FieldSort | null) => void;
+  setColFieldSort: (fieldId: string, sort: FieldSort | null) => void;
   setColumnFolds: (folds: ColumnFolds) => void;
   setChartConfig: (config: ChartConfig | null) => void;
+  setSubtotalsPosition: (position: 'top' | 'bottom') => void;
+  setPinGrandTotal: (pin: boolean) => void;
+  updateValueOption: (index: number, patch: Partial<Pick<ValueConfig, 'showAs' | 'visual' | 'format'>>) => void;
 
   // ==================== UI Actions ====================
   toggleSidebar: () => void;
@@ -275,6 +284,8 @@ const initialState = {
   mainView: 'table' as const,
   sheetCells: {},
   sheetLayout: DEFAULT_ROW_LAYOUT,
+  subtotalsPosition: 'top' as const,
+  pinGrandTotal: true,
   expanded: {},
   showChartDialog: false,
   showSQLTooltip: false,
@@ -469,11 +480,60 @@ export function createPivotStore(instanceKey: string = 'default') {
       setSort: (sortConfig) =>
         set({ sortConfig }, false, 'setSort'),
 
+      setRowFieldSort: (fieldId, fieldSort) =>
+        set((state) => {
+          const nextRowSorts = { ...(state.sortConfig.rowSorts || {}) };
+          if (fieldSort) {
+            nextRowSorts[fieldId] = fieldSort;
+          } else {
+            delete nextRowSorts[fieldId];
+          }
+          const nextSort: SortConfig = {
+            valueKey: state.sortConfig.valueKey,
+            direction: state.sortConfig.direction,
+            ...(state.sortConfig.columnPath ? { columnPath: state.sortConfig.columnPath } : {}),
+            ...(Object.keys(nextRowSorts).length > 0 ? { rowSorts: nextRowSorts } : {}),
+            ...(state.sortConfig.colSorts && Object.keys(state.sortConfig.colSorts).length > 0 ? { colSorts: state.sortConfig.colSorts } : {})
+          };
+          return { sortConfig: nextSort };
+        }, false, 'setRowFieldSort'),
+
+      setColFieldSort: (fieldId, fieldSort) =>
+        set((state) => {
+          const nextColSorts = { ...(state.sortConfig.colSorts || {}) };
+          if (fieldSort) {
+            nextColSorts[fieldId] = fieldSort;
+          } else {
+            delete nextColSorts[fieldId];
+          }
+          const nextSort: SortConfig = {
+            valueKey: state.sortConfig.valueKey,
+            direction: state.sortConfig.direction,
+            ...(state.sortConfig.columnPath ? { columnPath: state.sortConfig.columnPath } : {}),
+            ...(state.sortConfig.rowSorts && Object.keys(state.sortConfig.rowSorts).length > 0 ? { rowSorts: state.sortConfig.rowSorts } : {}),
+            ...(Object.keys(nextColSorts).length > 0 ? { colSorts: nextColSorts } : {})
+          };
+          return { sortConfig: nextSort };
+        }, false, 'setColFieldSort'),
+
       setColumnFolds: ({ collapsed, expanded }) =>
         set({ collapsedColumns: collapsed, expandedColumns: expanded }, false, 'setColumnFolds'),
 
       setChartConfig: (chartConfig) =>
         set({ chartConfig }, false, 'setChartConfig'),
+
+      setSubtotalsPosition: (subtotalsPosition) =>
+        set({ subtotalsPosition }, false, 'setSubtotalsPosition'),
+
+      setPinGrandTotal: (pinGrandTotal) =>
+        set({ pinGrandTotal }, false, 'setPinGrandTotal'),
+
+      updateValueOption: (index, patch) =>
+        set((state) => {
+          if (index < 0 || index >= state.config.values.length) return {};
+          const nextValues = state.config.values.map((v, i) => (i === index ? { ...v, ...patch } : v));
+          return { config: { ...state.config, values: nextValues } };
+        }, false, 'updateValueOption'),
 
       // ==================== UI Actions ====================
       toggleSidebar: () =>

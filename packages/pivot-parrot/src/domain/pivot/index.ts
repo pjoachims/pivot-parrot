@@ -4,47 +4,80 @@
  */
 
 import { toMetricKey, toMetricLabel } from './utils';
-import { buildColumnOutline, buildColumnTree, columnGroups } from './columnBuilder';
+import { buildColumnOutline, buildColumnTree, columnGroups, compareMembers } from './columnBuilder';
 import { buildRowTree } from './rowBuilder';
 import { populateNodeValues } from './valuePopulator';
 import { buildCubeIndex, createCellHash, lookupCubeValue } from '../../application/utils/cubeIndex';
 import { profiler } from '../query/utils/profiler';
-import { SIGMA_VALUES_ID } from '../models/types';
+import { SIGMA_VALUES_ID, type FieldSort, type SortConfig } from '../models/types';
+
+function compareValues(aVal: unknown, bVal: unknown, direction: 'asc' | 'desc'): number {
+  // Missing values always go to the end
+  if ((aVal === null || aVal === undefined) && (bVal === null || bVal === undefined)) return 0;
+  if (aVal === null || aVal === undefined) return 1;
+  if (bVal === null || bVal === undefined) return -1;
+
+  if (typeof aVal === 'number' && typeof bVal === 'number') {
+    const diff = aVal - bVal;
+    return direction === 'asc' ? diff : -diff;
+  }
+
+  if (typeof aVal === 'bigint' && typeof bVal === 'bigint') {
+    return direction === 'asc' ? (aVal < bVal ? -1 : aVal > bVal ? 1 : 0) : (bVal < aVal ? -1 : bVal > aVal ? 1 : 0);
+  }
+
+  const strA = String(aVal);
+  const strB = String(bVal);
+  return direction === 'asc'
+    ? strA.localeCompare(strB, undefined, { numeric: true })
+    : strB.localeCompare(strA, undefined, { numeric: true });
+}
 
 /**
- * Sort each level of the row tree by one value, in place. `sortValue` gives a
- * node's value in the sorted column. The level of metric rows
- * (Σ Values in rows, `metricDepth`) keeps the order of the Values zone.
+ * Sort each level of the row tree in place.
+ * Per-field rules in `sortConfig.rowSorts` take precedence for their depth;
+ * otherwise the global `sortConfig.valueKey` applies. The level of metric rows
+ * (Σ Values in rows, `metricDepth`) always keeps the order of the Values zone.
  */
-function sortRowTree(nodes, direction, sortValue, metricDepth) {
+function sortRowTree(
+  nodes: any[],
+  sortConfig: SortConfig,
+  rowFields: string[],
+  metricDepth: number,
+  lookupNodeMetric: (node: any, valueKey: string, columnPath?: unknown[]) => unknown
+) {
   if (nodes.length > 0 && nodes[0].depth !== metricDepth) {
-    nodes.sort((a, b) => {
-      const aVal = sortValue(a);
-      const bVal = sortValue(b);
+    const depth = nodes[0].depth;
+    const fieldId = rowFields[depth];
+    const fieldSort: FieldSort | undefined = fieldId ? sortConfig.rowSorts?.[fieldId] : undefined;
 
-      // Missing values go to the end
-      if ((aVal === null || aVal === undefined) && (bVal === null || bVal === undefined)) return 0;
-      if (aVal === null || aVal === undefined) return 1;
-      if (bVal === null || bVal === undefined) return -1;
-
-      if (typeof aVal === 'number' && typeof bVal === 'number') {
-        const diff = aVal - bVal;
-        return direction === 'asc' ? diff : -diff;
+    if (fieldSort) {
+      if (fieldSort.mode === 'label') {
+        nodes.sort((a, b) => compareMembers(a.label, b.label, fieldSort.direction));
+      } else if (fieldSort.mode === 'value' && fieldSort.valueKey) {
+        nodes.sort((a, b) => {
+          const cmp = compareValues(
+            lookupNodeMetric(a, fieldSort.valueKey!, fieldSort.columnPath),
+            lookupNodeMetric(b, fieldSort.valueKey!, fieldSort.columnPath),
+            fieldSort.direction
+          );
+          return cmp !== 0 ? cmp : compareMembers(a.label, b.label, 'asc');
+        });
       }
-
-      if (typeof aVal === 'bigint' && typeof bVal === 'bigint') {
-        return direction === 'asc' ? (aVal < bVal ? -1 : aVal > bVal ? 1 : 0) : (bVal < aVal ? -1 : bVal > aVal ? 1 : 0);
-      }
-
-      const strA = String(aVal);
-      const strB = String(bVal);
-      return direction === 'asc' ? strA.localeCompare(strB, undefined, { numeric: true }) : strB.localeCompare(strA, undefined, { numeric: true });
-    });
+    } else if (sortConfig.valueKey) {
+      nodes.sort((a, b) =>
+        compareValues(
+          lookupNodeMetric(a, sortConfig.valueKey!, sortConfig.columnPath),
+          lookupNodeMetric(b, sortConfig.valueKey!, sortConfig.columnPath),
+          sortConfig.direction
+        )
+      );
+    }
   }
 
   nodes.forEach(node => {
     if (node.children && node.children.length > 0) {
-      sortRowTree(node.children, direction, sortValue, metricDepth);
+      sortRowTree(node.children, sortConfig, rowFields, metricDepth, lookupNodeMetric);
     }
   });
 }
@@ -133,7 +166,10 @@ export function buildPivotDisplayData(sqlRows, rowFields, colFields, valueFields
         valueFields,
         colValuesIndex,
         valuesInRows,
-        new Set(collapsedColumns)
+        new Set(collapsedColumns),
+        sortConfig?.colSorts,
+        cubeIndex,
+        actualRowFields
       )
     );
 
@@ -173,15 +209,18 @@ export function buildPivotDisplayData(sqlRows, rowFields, colFields, valueFields
       )
     );
 
-    // 3b. Sort row tree if sortConfig is provided
-    if (sortConfig && sortConfig.valueKey) {
-      const sortValue = node => {
+    // 3b. Sort row tree if global sort or per-field rowSorts are provided
+    const hasRowSort = Boolean(
+      sortConfig && (sortConfig.valueKey || (sortConfig.rowSorts && Object.keys(sortConfig.rowSorts).length > 0))
+    );
+    if (hasRowSort) {
+      const lookupNodeMetric = (node: any, valueKey: string, columnPath?: unknown[]) => {
         const dimPath = valuesInRows ? node.path.filter((_, i) => i !== rowValuesIndex) : node.path;
-        const hash = createCellHash(dimPath, actualRowFields, sortConfig.columnPath ?? [], actualColFields);
-        return lookupCubeValue(cubeIndex, hash, sortConfig.valueKey);
+        const hash = createCellHash(dimPath, actualRowFields, columnPath ?? [], actualColFields);
+        return lookupCubeValue(cubeIndex, hash, valueKey);
       };
       profiler.profile('sortRowTree', () =>
-        sortRowTree(rowTree, sortConfig.direction, sortValue, rowValuesIndex)
+        sortRowTree(rowTree, sortConfig, rowFields, rowValuesIndex, lookupNodeMetric)
       );
     }
 

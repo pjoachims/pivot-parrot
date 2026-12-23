@@ -6,8 +6,9 @@
  * Dialect provides display transforms via toDisplay(v, typeName).
  */
 
-import type { ValueFormat } from '../../domain/models/types';
+import type { ValueFormat, ShowValuesAs } from '../../domain/models/types';
 import { toMetricKey } from '../../domain/pivot/utils';
+import { resolveShowAsFormat } from '../../domain/pivot/showValuesAs';
 import type { SQLDialect } from '../../domain/query/dialects/SQLDialect';
 
 export interface ResolvedFormat {
@@ -76,10 +77,17 @@ export function formatNumber(value: number, format: ValueFormat, locale = 'en-US
   return nf.format(value);
 }
 
-/** The format configured for a result column key (as produced by toMetricKey). */
+/** The active Show Values As mode for a result column key, if any. */
+export function findShowValuesAs(config, valueKey: string): ShowValuesAs | undefined {
+  const valueField = (config?.values || []).find(v => toMetricKey(v) === valueKey);
+  return valueField?.showAs;
+}
+
+/** The format configured for a result column key (as produced by toMetricKey), accounting for Show Values As. */
 export function findValueFormat(config, valueKey: string): ValueFormat | undefined {
   const valueField = (config?.values || []).find(v => toMetricKey(v) === valueKey);
-  return valueField?.format ?? config?.customMetrics?.find(m => m.id === valueKey)?.format;
+  const baseFormat = valueField?.format ?? config?.customMetrics?.find(m => m.id === valueKey)?.format;
+  return resolveShowAsFormat(valueField?.showAs, baseFormat);
 }
 
 /**
@@ -98,8 +106,9 @@ export const createFormatValue = (config, locale = 'en-US', dtypes = {}, dialect
   // DuckDB returns inf for 1/0: a value without a number, like null.
   if (n === null || n === undefined || n === '' || (typeof n === 'number' && !Number.isFinite(n))) return '';
 
-  // Use dialect transform if available
-  if (typeName !== null && dialect && dialect.toDisplay) {
+  // Use dialect transform if available — skip when Show Values As already computed a client-side float/rank
+  const showAsMode = findShowValuesAs(config, valueKey);
+  if (typeName !== null && dialect && dialect.toDisplay && (!showAsMode || showAsMode === 'normal')) {
     const transformed = dialect.toDisplay(n, typeName);
     n = transformed;
   }
@@ -144,7 +153,12 @@ export const createFormatValue = (config, locale = 'en-US', dtypes = {}, dialect
     return n;
   }
 
-  return formatNumber(num, format, locale);
+  const showAs = findShowValuesAs(config, valueKey);
+  const formatted = formatNumber(num, format, locale);
+  if ((showAs === 'diffFromPrev' || showAs === 'pctDiffFromPrev') && num > 0 && formatted && !formatted.startsWith('+')) {
+    return `+${formatted}`;
+  }
+  return formatted;
 };
 
 /**

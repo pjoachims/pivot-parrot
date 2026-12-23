@@ -36,6 +36,7 @@ export default function DropZonesGrid() {
   const handleDropAction = usePivotStore(s => s.handleDrop);
   const handleRemoveFilter = usePivotStore(s => s.handleRemoveFilter);
   const changeAggregation = usePivotStore(s => s.changeAggregation);
+  const updateValueOption = usePivotStore(s => s.updateValueOption);
 
   const registerFilterPill = useRegisterFilterPill();
 
@@ -284,6 +285,7 @@ export default function DropZonesGrid() {
             onDragStart={handleDragStart}
             onDragEnd={handleDragEnd}
             onAggregationChange={changeAggregation}
+            onOptionChange={updateValueOption}
             onEdit={valueField.isCustom ? handleEditCustomMetric : undefined}
             onMoveToZone={(dragId, targetZone) => handleDropAction(dragId, 'values', targetZone, null, index)}
             detectedTypes={detectedTypes}

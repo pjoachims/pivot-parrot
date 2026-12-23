@@ -96,12 +96,11 @@ export function useContextMenus({
   }, []);
 
   /**
-   * Handle drilldown action
+   * Trigger drilldown directly for a cell (used by both context menu and double-click)
    */
-  const handleDrilldown = useCallback(() => {
-    if (!cellContextMenu || !onDrilldown) return;
-
-    const { node, leaf, rowFields, colFields } = cellContextMenu.cellData;
+  const triggerDrilldown = useCallback((cellData: CellContextMenu['cellData']) => {
+    if (!onDrilldown) return;
+    const { node, leaf, rowFields, colFields } = cellData;
     const dialect = dataEngine?.getDialect();
 
     const filters = buildDrilldownFilters({
@@ -117,8 +116,16 @@ export function useContextMenus({
     });
 
     onDrilldown(filters, '');
+  }, [onDrilldown, availableFields, derivedFieldsMap, config, dataEngine, dtypes]);
+
+  /**
+   * Handle drilldown action from context menu
+   */
+  const handleDrilldown = useCallback(() => {
+    if (!cellContextMenu) return;
+    triggerDrilldown(cellContextMenu.cellData);
     setCellContextMenu(null);
-  }, [cellContextMenu, onDrilldown, availableFields, derivedFieldsMap, config, dataEngine, dtypes]);
+  }, [cellContextMenu, triggerDrilldown]);
 
   /**
    * Close cell context menu
@@ -140,6 +147,7 @@ export function useContextMenus({
     handleCellContextMenu,
     handleChevronContextMenu,
     handleDrilldown,
+    triggerDrilldown,
     closeCellContextMenu,
     closeChevronContextMenu
   };

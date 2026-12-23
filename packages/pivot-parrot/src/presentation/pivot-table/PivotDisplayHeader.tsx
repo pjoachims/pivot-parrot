@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { SortMenu } from './PivotMenus';
 import { exportDataCSV, exportPivotCSV, type RowLayout } from '../../application/utils/export';
+import { exportPivotXLSX } from '../../application/utils/xlsxExport';
 import { usePivotStore, usePivotSheetModeEnabled } from '../../application/state/store';
 import ErrorBanner from '../shared/ErrorBanner';
 import { useClickOutside } from '../shared/useClickOutside';
@@ -51,6 +52,11 @@ export default function PivotDisplayHeader({
   const setMainView = usePivotStore((s) => s.setMainView);
   const sheetLayout = usePivotStore((s) => s.sheetLayout);
   const setSheetLayout = usePivotStore((s) => s.setSheetLayout);
+  const subtotalsPosition = usePivotStore((s) => s.subtotalsPosition);
+  const setSubtotalsPosition = usePivotStore((s) => s.setSubtotalsPosition);
+  const pinGrandTotal = usePivotStore((s) => s.pinGrandTotal);
+  const setPinGrandTotal = usePivotStore((s) => s.setPinGrandTotal);
+  const availableFields = usePivotStore((s) => s.availableFields);
 
   const chartDisplayMode = activeView === 'chart' ? secondaryDisplayMode : 'hidden';
   const hasChart = !!chartConfig;
@@ -122,6 +128,24 @@ export default function PivotDisplayHeader({
     }
   };
 
+  const handleExportXLSX = async () => {
+    if (data && config) {
+      try {
+        await exportPivotXLSX(data, config, dtypes, dialect, sheetLayout);
+        setShowExportMenu(false);
+        setExportError('');
+      } catch (err: any) {
+        setExportError(err?.message || 'Failed to export Excel workbook');
+      }
+    }
+  };
+
+  const hasActiveSort = Boolean(
+    sortConfig.valueKey ||
+    (sortConfig.rowSorts && Object.keys(sortConfig.rowSorts).length > 0) ||
+    (sortConfig.colSorts && Object.keys(sortConfig.colSorts).length > 0)
+  );
+
   const separator = <div style={{ width: '1px', height: '16px', background: 'var(--border-color-light)', margin: '0 var(--space-1)' }} />;
   const menuAnchor: React.CSSProperties = { position: 'absolute', top: '100%', left: 0, marginTop: 'var(--space-1)', zIndex: 'var(--z-dropdown)' as any };
 
@@ -141,18 +165,107 @@ export default function PivotDisplayHeader({
             onClick={() => {
               setShowSortMenu(!showSortMenu);
               setShowExportMenu(false);
+              setShowLayoutMenu(false);
             }}
             className="pp-btn pp-btn--quiet pp-btn--sm"
             aria-expanded={showSortMenu}
-            title="Sort rows"
+            title="Sort rows and columns"
             aria-label="Sort rows"
+            style={hasActiveSort ? { color: 'var(--color-accent)', fontWeight: 600 } : undefined}
           >
             Sort
             <Icon name="sort" />
           </button>
           {showSortMenu && (
             <div style={menuAnchor}>
-              <SortMenu data={data} config={config} sortConfig={sortConfig} onSortChange={setSortConfig} />
+              <SortMenu data={data} config={config} sortConfig={sortConfig} onSortChange={setSortConfig} availableFields={availableFields} />
+            </div>
+          )}
+        </div>
+
+        {separator}
+
+        <div className="layout-menu-container" style={{ position: 'relative' }}>
+          <button
+            onClick={() => {
+              setShowLayoutMenu(!showLayoutMenu);
+              setShowSortMenu(false);
+              setShowExportMenu(false);
+            }}
+            className="pp-btn pp-btn--quiet pp-btn--sm"
+            aria-expanded={showLayoutMenu}
+            title="Report layout of the row labels"
+            aria-label="Report layout"
+            style={sheetLayout.form !== 'compact' ? { color: 'var(--color-accent)', fontWeight: 600 } : undefined}
+          >
+            Layout
+            <Icon name="columns" />
+          </button>
+          {showLayoutMenu && (
+            <div className="pp-menu" role="menu" style={{ ...menuAnchor, width: 'max-content', minWidth: '240px' }}>
+              <div className="pp-menu-title">Report Layout</div>
+              {layoutForms.map(option => (
+                <button
+                  key={option.form}
+                  role="menuitemradio"
+                  aria-checked={sheetLayout.form === option.form}
+                  onClick={() => setSheetLayout(withForm(sheetLayout, option.form))}
+                  className="pp-menu-item"
+                  style={{ height: 'auto', padding: '6px var(--space-3)' }}
+                >
+                  <span className="pp-menu-check" style={{ visibility: sheetLayout.form === option.form ? 'visible' : 'hidden' }}><Icon name="check" /></span>
+                  <span>
+                    <span style={{ display: 'block' }}>{option.label}</span>
+                    <span className="pp-hint" style={{ display: 'block' }}>{option.desc}</span>
+                  </span>
+                </button>
+              ))}
+              <button
+                role="menuitemcheckbox"
+                aria-checked={sheetLayout.form !== 'compact' && sheetLayout.repeatLabels}
+                disabled={sheetLayout.form === 'compact'}
+                onClick={() => {
+                  if (sheetLayout.form !== 'compact') setSheetLayout({ ...sheetLayout, repeatLabels: !sheetLayout.repeatLabels });
+                }}
+                className="pp-menu-item"
+                title={sheetLayout.form === 'compact' ? 'Only in Outline and Tabular' : 'Write every parent\'s label on each row'}
+                style={{ borderTop: '1px solid var(--border-color-light)' }}
+              >
+                <span className="pp-menu-check" style={{ visibility: sheetLayout.form !== 'compact' && sheetLayout.repeatLabels ? 'visible' : 'hidden' }}><Icon name="check" /></span>
+                Repeat item labels
+              </button>
+              <div className="pp-menu-title" style={{ borderTop: '1px solid var(--border-color-light)', marginTop: '4px' }}>Subtotals & Totals</div>
+              <button
+                role="menuitemradio"
+                aria-checked={subtotalsPosition === 'top'}
+                disabled={sheetLayout.form === 'tabular'}
+                onClick={() => setSubtotalsPosition('top')}
+                className="pp-menu-item"
+                title={sheetLayout.form === 'tabular' ? 'Tabular layout always places subtotals below' : 'Show group subtotals on parent row'}
+              >
+                <span className="pp-menu-check" style={{ visibility: sheetLayout.form !== 'tabular' && subtotalsPosition === 'top' ? 'visible' : 'hidden' }}><Icon name="check" /></span>
+                Subtotals at top
+              </button>
+              <button
+                role="menuitemradio"
+                aria-checked={sheetLayout.form === 'tabular' || subtotalsPosition === 'bottom'}
+                disabled={sheetLayout.form === 'tabular'}
+                onClick={() => setSubtotalsPosition('bottom')}
+                className="pp-menu-item"
+              >
+                <span className="pp-menu-check" style={{ visibility: (sheetLayout.form === 'tabular' || subtotalsPosition === 'bottom') ? 'visible' : 'hidden' }}><Icon name="check" /></span>
+                Subtotals at bottom
+              </button>
+              <button
+                role="menuitemcheckbox"
+                aria-checked={pinGrandTotal}
+                onClick={() => setPinGrandTotal(!pinGrandTotal)}
+                className="pp-menu-item"
+                style={{ borderTop: '1px solid var(--border-color-light)' }}
+              >
+                <span className="pp-menu-check" style={{ visibility: pinGrandTotal ? 'visible' : 'hidden' }}><Icon name="check" /></span>
+                Pin Grand Total row
+              </button>
             </div>
           )}
         </div>
@@ -164,30 +277,35 @@ export default function PivotDisplayHeader({
             onClick={() => {
               setShowExportMenu(!showExportMenu);
               setShowSortMenu(false);
+              setShowLayoutMenu(false);
             }}
             className="pp-btn pp-btn--quiet pp-btn--sm"
             aria-expanded={showExportMenu}
-            title="Export CSV"
+            title="Export CSV or Excel"
             aria-label="Export CSV"
           >
             Export
             <Icon name="download" />
           </button>
           {showExportMenu && (
-            <div className="pp-menu" role="menu" style={{ ...menuAnchor, minWidth: '200px' }}>
-              <div className="pp-menu-title">Export CSV</div>
+            <div className="pp-menu" role="menu" style={{ ...menuAnchor, minWidth: '210px' }}>
+              <div className="pp-menu-title">Export</div>
               {exportError && (
                 <div style={{ padding: 'var(--space-1) var(--space-3)' }}>
                   <ErrorBanner message={exportError} onDismiss={() => setExportError('')} style={{ padding: '4px 6px', fontSize: 'var(--text-xs)' }} />
                 </div>
               )}
-              <button role="menuitem" onClick={handleExportData} className="pp-menu-item">
-                <Icon name="list" />
-                Raw Results
+              <button role="menuitem" onClick={handleExportXLSX} className="pp-menu-item">
+                <Icon name="file-plus" />
+                Excel Workbook (.xlsx)
               </button>
               <button role="menuitem" onClick={handleExportLayout} className="pp-menu-item">
                 <Icon name="table" />
-                Visual Layout
+                Visual Layout (.csv)
+              </button>
+              <button role="menuitem" onClick={handleExportData} className="pp-menu-item">
+                <Icon name="list" />
+                Raw Results (.csv)
               </button>
             </div>
           )}
@@ -281,55 +399,6 @@ export default function PivotDisplayHeader({
                 </button>
               ))}
             </div>
-            {mainView === 'sheet' && (
-              <div className="layout-menu-container" style={{ position: 'relative' }}>
-                <button
-                  onClick={() => setShowLayoutMenu(!showLayoutMenu)}
-                  className="pp-btn pp-btn--quiet pp-btn--sm"
-                  aria-expanded={showLayoutMenu}
-                  title="Report layout of the row labels"
-                  aria-label="Report layout"
-                >
-                  Layout
-                  <Icon name="columns" />
-                </button>
-                {showLayoutMenu && (
-                  <div className="pp-menu" role="menu" style={{ ...menuAnchor, width: 'max-content' }}>
-                    <div className="pp-menu-title">Report Layout</div>
-                    {layoutForms.map(option => (
-                      <button
-                        key={option.form}
-                        role="menuitemradio"
-                        aria-checked={sheetLayout.form === option.form}
-                        onClick={() => setSheetLayout(withForm(sheetLayout, option.form))}
-                        className="pp-menu-item"
-                        style={{ height: 'auto', padding: '6px var(--space-3)' }}
-                      >
-                        <span className="pp-menu-check" style={{ visibility: sheetLayout.form === option.form ? 'visible' : 'hidden' }}><Icon name="check" /></span>
-                        <span>
-                          <span style={{ display: 'block' }}>{option.label}</span>
-                          <span className="pp-hint" style={{ display: 'block' }}>{option.desc}</span>
-                        </span>
-                      </button>
-                    ))}
-                    <button
-                      role="menuitemcheckbox"
-                      aria-checked={sheetLayout.form !== 'compact' && sheetLayout.repeatLabels}
-                      disabled={sheetLayout.form === 'compact'}
-                      onClick={() => {
-                        if (sheetLayout.form !== 'compact') setSheetLayout({ ...sheetLayout, repeatLabels: !sheetLayout.repeatLabels });
-                      }}
-                      className="pp-menu-item"
-                      title={sheetLayout.form === 'compact' ? 'Only in Outline and Tabular' : 'Write every parent\'s label on each row'}
-                      style={{ borderTop: '1px solid var(--border-color-light)' }}
-                    >
-                      <span className="pp-menu-check" style={{ visibility: sheetLayout.form !== 'compact' && sheetLayout.repeatLabels ? 'visible' : 'hidden' }}><Icon name="check" /></span>
-                      Repeat item labels
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
           </>
         )}
       </div>
