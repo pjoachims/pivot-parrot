@@ -64,11 +64,28 @@ export interface ValueFormat {
   useThousandSeparator?: boolean; // default: true for 'currency', false otherwise
 }
 
+export type ShowValuesAs =
+  | 'normal'
+  | 'percentOfGrandTotal'
+  | 'percentOfRowTotal'
+  | 'percentOfColumnTotal'
+  | 'percentOfParentRow'
+  | 'runningTotal'
+  | 'diffFromPrev'
+  | 'pctDiffFromPrev'
+  | 'rank';
+
+export type CellVisual = 'none' | 'bars' | 'heatmap';
+
 export interface ValueConfig {
   field: string;
   aggregation: 'Sum' | 'Count' | 'Avg' | 'Min' | 'Max' | 'Count_distinct' | 'sum' | 'count' | 'avg' | 'min' | 'max' | 'count_distinct' | 'median' | 'std' | 'var' | 'custom';
   format?: ValueFormat;
   isCustom?: boolean;
+  /** Client-side display calculation (Excel "Show Values As"). Default: 'normal'. */
+  showAs?: ShowValuesAs;
+  /** Lightweight in-cell visual overlay. Default: 'none'. */
+  visual?: CellVisual;
 }
 
 export const RELATIVE_DATE_UNITS = ['day', 'week', 'month', 'quarter', 'year'] as const;
@@ -292,14 +309,27 @@ export interface ViewState {
   position: number;
 }
 
+/** Per-field sort rule for a single row or column dimension level. */
+export interface FieldSort {
+  mode: 'label' | 'value';
+  direction: 'asc' | 'desc';
+  /** When mode === 'value', metric key (from toMetricKey). */
+  valueKey?: string;
+  /** Optional column member path when sorting a row field by value (absent = Grand Total). */
+  columnPath?: unknown[];
+}
+
 /**
  * Rows are ordered by `valueKey` in one column: the column whose members are
  * `columnPath`, or the Grand Total column when it is absent.
+ * Optional `rowSorts` / `colSorts` apply per-field label or value ordering.
  */
 export interface SortConfig {
   valueKey: string | null;
   direction: 'asc' | 'desc';
   columnPath?: unknown[];
+  rowSorts?: Record<string, FieldSort>;
+  colSorts?: Record<string, FieldSort>;
 }
 
 /**

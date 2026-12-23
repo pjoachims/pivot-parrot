@@ -4,7 +4,8 @@
  */
 
 import { toMetricKey, toMetricLabel } from './utils';
-import { isGrouped, safeStringify, columnPathKey } from '../../application/utils/cubeIndex';
+import { isGrouped, safeStringify, columnPathKey, createCellHash, lookupCubeValue } from '../../application/utils/cubeIndex';
+import type { FieldSort } from '../models/types';
 
 const isNumeric = (v: unknown): v is number | bigint => typeof v === 'number' || typeof v === 'bigint';
 
@@ -12,15 +13,46 @@ const isNumeric = (v: unknown): v is number | bigint => typeof v === 'number' ||
 const numericValue = (v: unknown): unknown =>
   typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : v;
 
-/** Column member order: numbers and dates by value, text alphabetically, null (subtotal) last. */
-function compareMembers(a: unknown, b: unknown): number {
-  if (a === null || a === undefined) return 1;
-  if (b === null || b === undefined) return -1;
-  if (a instanceof Date && b instanceof Date) return a.getTime() - b.getTime();
-  const x = numericValue(a);
-  const y = numericValue(b);
-  if (isNumeric(x) && isNumeric(y)) return x < y ? -1 : x > y ? 1 : 0;
-  return String(a).localeCompare(String(b));
+const isBlank = (v: unknown): boolean => v === null || v === undefined || v === '' || v === '(null)';
+
+/** Column/row member order: numbers and dates by value, text with natural numeric order, null/blank always last. */
+export function compareMembers(a: unknown, b: unknown, direction: 'asc' | 'desc' = 'asc'): number {
+  const aBlank = isBlank(a);
+  const bBlank = isBlank(b);
+  if (aBlank && bBlank) return 0;
+  if (aBlank) return 1;
+  if (bBlank) return -1;
+  let cmp: number;
+  if (a instanceof Date && b instanceof Date) {
+    cmp = a.getTime() - b.getTime();
+  } else {
+    const x = numericValue(a);
+    const y = numericValue(b);
+    if (isNumeric(x) && isNumeric(y)) {
+      cmp = x < y ? -1 : x > y ? 1 : 0;
+    } else {
+      cmp = String(a).localeCompare(String(b), undefined, { numeric: true });
+    }
+  }
+  return direction === 'desc' ? -cmp : cmp;
+}
+
+function compareSortValues(aVal: unknown, bVal: unknown, direction: 'asc' | 'desc'): number {
+  if ((aVal === null || aVal === undefined) && (bVal === null || bVal === undefined)) return 0;
+  if (aVal === null || aVal === undefined) return 1;
+  if (bVal === null || bVal === undefined) return -1;
+  if (typeof aVal === 'number' && typeof bVal === 'number') {
+    const diff = aVal - bVal;
+    return direction === 'asc' ? diff : -diff;
+  }
+  if (typeof aVal === 'bigint' && typeof bVal === 'bigint') {
+    return direction === 'asc' ? (aVal < bVal ? -1 : aVal > bVal ? 1 : 0) : (bVal < aVal ? -1 : bVal > aVal ? 1 : 0);
+  }
+  const strA = String(aVal);
+  const strB = String(bVal);
+  return direction === 'asc'
+    ? strA.localeCompare(strB, undefined, { numeric: true })
+    : strB.localeCompare(strA, undefined, { numeric: true });
 }
 
 /** The column members a CUBE row aggregates: its column fields up to the first grouped one. */
@@ -84,7 +116,17 @@ function collapseGroups(paths, collapsed) {
  * @param {Set<string>} collapsed - columnPathKey of each collapsed group
  * @returns {Array<Object>} Ordered column definitions
  */
-export function buildColumnOutline(sqlRows, colFields, valueFields, valuesIndex, valuesInRows, collapsed = new Set()) {
+export function buildColumnOutline(
+  sqlRows,
+  colFields,
+  valueFields,
+  valuesIndex,
+  valuesInRows,
+  collapsed = new Set(),
+  colSorts?: Record<string, FieldSort>,
+  cubeIndex?: Map<string, any>,
+  actualRowFields: string[] = []
+) {
   const columns = [];
 
   // No column dimensions - just metrics
@@ -182,8 +224,22 @@ export function buildColumnOutline(sqlRows, colFields, valueFields, valuesIndex,
       childGroups.get(firstValue).push(child);
     });
 
-    // Sort group keys for deterministic ordering
-    const sortedGroupKeys = Array.from(childGroups.keys()).sort(compareMembers);
+    // Sort group keys according to colSorts for this field level (default: natural ascending)
+    const fieldName = colFields[node.depth];
+    const colSort = fieldName ? colSorts?.[fieldName] : undefined;
+    const sortedGroupKeys = Array.from(childGroups.keys()).sort((a, b) => {
+      if (colSort?.mode === 'value' && colSort.valueKey && cubeIndex) {
+        const aHash = createCellHash([], actualRowFields, [...node.path, a], colFields);
+        const bHash = createCellHash([], actualRowFields, [...node.path, b], colFields);
+        const cmp = compareSortValues(
+          lookupCubeValue(cubeIndex, aHash, colSort.valueKey),
+          lookupCubeValue(cubeIndex, bHash, colSort.valueKey),
+          colSort.direction
+        );
+        if (cmp !== 0) return cmp;
+      }
+      return compareMembers(a, b, colSort?.mode === 'label' ? colSort.direction : 'asc');
+    });
 
     // For each group, recursively add children, then add subtotal for that group
     sortedGroupKeys.forEach(groupValue => {
@@ -227,10 +283,24 @@ export function buildColumnOutline(sqlRows, colFields, valueFields, valuesIndex,
     }
   } else {
     // No grand total - just flatten from top-level nodes
-    // Get all nodes with depth 1, sorted for deterministic ordering
+    // Get all nodes with depth 1, sorted according to colSorts for colFields[0]
+    const topField = colFields[0];
+    const topSort = topField ? colSorts?.[topField] : undefined;
     const topLevelNodes = Array.from(tree.values())
       .filter(n => n.depth === 1)
-      .sort((a, b) => compareMembers(a.path[0], b.path[0]));
+      .sort((a, b) => {
+        if (topSort?.mode === 'value' && topSort.valueKey && cubeIndex) {
+          const aHash = createCellHash([], actualRowFields, a.path, colFields);
+          const bHash = createCellHash([], actualRowFields, b.path, colFields);
+          const cmp = compareSortValues(
+            lookupCubeValue(cubeIndex, aHash, topSort.valueKey),
+            lookupCubeValue(cubeIndex, bHash, topSort.valueKey),
+            topSort.direction
+          );
+          if (cmp !== 0) return cmp;
+        }
+        return compareMembers(a.path[0], b.path[0], topSort?.mode === 'label' ? topSort.direction : 'asc');
+      });
     topLevelNodes.forEach(node => {
       flattenNode(node, pathsInOrder);
       if (node.isSubtotal) {
@@ -311,9 +381,13 @@ export function buildColumnOutline(sqlRows, colFields, valueFields, valuesIndex,
         beforeCombos.get(beforeKey).push({ before, after, isSubtotal: comboObj.isSubtotal, depth: comboObj.depth });
       });
 
-      // For each before-combination, iterate metrics, then after-dimensions
-      // Sort keys for deterministic ordering
-      const sortedBeforeKeys = Array.from(beforeCombos.keys()).sort();
+      // For each before-combination, iterate metrics, then after-dimensions.
+      // When custom colSorts are active, preserve combos' sorted insertion order;
+      // otherwise keep historical key order for backward compatibility.
+      const hasColSorts = colSorts && Object.keys(colSorts).length > 0;
+      const sortedBeforeKeys = hasColSorts
+        ? Array.from(beforeCombos.keys())
+        : Array.from(beforeCombos.keys()).sort();
       sortedBeforeKeys.forEach(beforeKey => {
         const pairs = beforeCombos.get(beforeKey);
         valueFields.forEach(v => {

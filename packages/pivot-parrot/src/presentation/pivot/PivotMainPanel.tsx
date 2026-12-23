@@ -180,8 +180,8 @@ export const PivotMainPanel: React.FC<PivotMainPanelProps> = ({
           </div>
         )}
 
-        {/* Data Display */}
-        {displayData && !('error' in displayData) && !calculation.calculating && (
+        {/* Data Display — stays visible while a refresh query runs (stale-while-revalidate) */}
+        {displayData && !('error' in displayData) && (
           <>
             <div className="split-container" style={{
               display: 'flex',
@@ -221,6 +221,7 @@ export const PivotMainPanel: React.FC<PivotMainPanelProps> = ({
                     detectedTypes={detectedTypes}
                     availableFields={availableFields}
                     config={executionConfig || config}
+                    isRefreshing={calculation.calculating}
                     locale={locale}
                     onDrilldown={handlers.handleDrilldown}
                     onOpenSQL={enableSQLPlayground ? handlers.handleOpenSQL : null}

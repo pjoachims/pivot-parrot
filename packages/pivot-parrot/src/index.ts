@@ -34,11 +34,15 @@ export type {
   CustomGrouping,
   PivotView,
   SortConfig,
+  FieldSort,
+  ShowValuesAs,
+  CellVisual,
   SavedView,
   NewSavedView,
   SnapshotStore
 } from './domain/models/types';
 export type { RowLayout } from './application/utils/export';
+export { buildPivotXLSX, exportPivotXLSX } from './application/utils/xlsxExport';
 export { createMemorySnapshotStore } from './domain/snapshot/memoryStore';
 
 // Export domain layer for advanced usage
